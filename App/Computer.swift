@@ -33,6 +33,8 @@ struct Computer: Codable, Identifiable, Equatable, Hashable {
     var helperWakes: Bool?
     /// Other names and numbers its helper says reach it, such as a Tailscale one.
     var otherHosts: [String]?
+    /// The address for when away, typed by the person. `host` is the one used at home, or the only one.
+    var remoteHost: String?
     /// The helper it last said it runs.
     var helperVersion: HelperVersion?
     /// The fingerprint of its helper's certificate, for coming back over QUIC.
@@ -148,11 +150,15 @@ enum Secrets {
         guard syncs(), let cloud else { return }
         cloud.synchronize()
         let merged = MacSync.merge(computers, cloud.dictionaryRepresentation)
-        for (old, new) in merged.renamed { rename(old, new) }
         guard merged.computers != computers || !merged.upload.isEmpty else { return }
         let before = computers
         do { try write(merged.computers) } catch { return }
-        for (id, mac) in merged.upload { cloud.set(MacSync.data(mac), forKey: MacSync.key(id)) }
+        for (id, data) in merged.upload { cloud.set(data, forKey: MacSync.key(id)) }
+        for (old, new) in merged.folded {
+            removedElsewhere.insert(old.id)
+            carry(old.id, to: new)
+            try? forget(old)
+        }
         for mac in merged.removed {
             removedElsewhere.insert(mac.id)
             try? forget(mac)
@@ -163,11 +169,12 @@ enum Secrets {
         }
     }
 
-    private func rename(_ old: UUID, _ new: UUID) {
-        if let password = try? Secrets.password(old) { try? Secrets.setPassword(password, new); try? Secrets.setPassword(nil, old) }
-        if let key = try? Secrets.pairedKey(old) { try? Secrets.setPairedKey(key, new); try? Secrets.setPairedKey(nil, old) }
+    /// What was saved for one card goes to the card now standing for that Mac, unless it has its own.
+    private func carry(_ old: UUID, to new: UUID) {
+        if (try? Secrets.password(new)) == nil, let password = try? Secrets.password(old) { try? Secrets.setPassword(password, new) }
+        if (try? Secrets.pairedKey(new)) == nil, let key = try? Secrets.pairedKey(old) { try? Secrets.setPairedKey(key, new) }
         try? FileManager.default.moveItem(at: picture(old), to: picture(new))
-        if let mac = computers.first(where: { $0.id == old }) { Task { try? await FilesShare.remove(mac) } }
+        loaded[new] = nil
     }
 
     private func publish(_ mac: SharedMac?, _ id: UUID) {

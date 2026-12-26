@@ -7,6 +7,8 @@ struct ComputerEditor: View {
     let store: ComputerStore
     @State var computer: Computer
     @State private var password = ""
+    @State private var local: String
+    @State private var remote: String
     @State private var pairing = Pairing()
     @State private var asksToRemove = false
     @State private var asksToInstall = false
@@ -15,28 +17,30 @@ struct ComputerEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     private let savedPassword: String
+    private let shown: (local: String, remote: String)
 
     init(store: ComputerStore, computer: Computer) {
         self.store = store
         _computer = State(initialValue: computer)
+        shown = MacRoute.shown(of: computer)
+        _local = State(initialValue: shown.local)
+        _remote = State(initialValue: shown.remote)
         let saved = (try? Secrets.password(computer.id)) ?? ""
         savedPassword = saved
         _password = State(initialValue: saved)
     }
 
     private var isNew: Bool { !store.computers.contains { $0.id == computer.id } }
-    private var host: String { computer.host.trimmingCharacters(in: .whitespaces) }
+    private var host: String { [local, remote].map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "" }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Mac") {
+                Section {
                     LabeledContent("Name") { TextField("Studio", text: $computer.name).multilineTextAlignment(.trailing) }
-                    LabeledContent("Address") {
-                        TextField("studio.local", text: $computer.host).multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    }
-                }
+                    address("Local address", "studio.local", $local)
+                    address("Remote address", "Meshnet or Tailscale, if any", $remote)
+                } header: { Text("Mac") } footer: { Text("Local is used at home. Remote is used when local does not answer.") }
                 Section {
                     LabeledContent("User name") {
                         TextField("The short name on the Mac", text: $computer.username).multilineTextAlignment(.trailing)
@@ -128,6 +132,13 @@ struct ComputerEditor: View {
         .toast($toast)
     }
 
+    private func address(_ title: String, _ prompt: String, _ value: Binding<String>) -> some View {
+        LabeledContent(title) {
+            TextField(prompt, text: value).multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        }
+    }
+
     private func port(_ title: String, _ value: Binding<Int>) -> some View {
         LabeledContent(title) {
             TextField(title, value: value, format: .number.grouping(.never)).multilineTextAlignment(.trailing).keyboardType(.numberPad).frame(maxWidth: 100)
@@ -159,7 +170,7 @@ struct ComputerEditor: View {
         }
     }
 
-    private var canInstall: Bool { computer.usesTunnel && computer.identity != nil && host == store.computers.first(where: { $0.id == computer.id })?.host }
+    private var canInstall: Bool { computer.usesTunnel && computer.identity != nil && store.computers.first(where: { $0.id == computer.id }).map { MacRoute.all(of: $0).contains(host) } == true }
 
     private func install() {
         overTunnel("Installing the helper") { tunnel in
@@ -222,7 +233,12 @@ struct ComputerEditor: View {
     }
 
     private func save() {
+        let typed = (local: local.trimmingCharacters(in: .whitespaces), remote: remote.trimmingCharacters(in: .whitespaces))
         computer.host = host
+        computer.remoteHost = typed.local.isEmpty || typed.remote.isEmpty ? nil : typed.remote
+        // An address that was cleared or changed is not tried again.
+        let dropped = [shown.local, shown.remote].filter { !$0.isEmpty && $0 != typed.local && $0 != typed.remote }
+        computer.otherHosts = computer.otherHosts?.filter { !dropped.contains($0) }
         computer.movedElsewhere = nil          // saved here, so it has been seen
         computer.username = computer.username.trimmingCharacters(in: .whitespaces)
         if computer.name.trimmingCharacters(in: .whitespaces).isEmpty { computer.name = host }
@@ -230,7 +246,7 @@ struct ComputerEditor: View {
             toast = .failure("Ports are numbers from 1 to 65535.")
             return
         }
-        if let saved = store.computers.first(where: { $0.id == computer.id }), saved.host != computer.host || saved.sshPort != computer.sshPort { computer.identity = nil }
+        if let saved = store.computers.first(where: { $0.id == computer.id }), !MacRoute.all(of: saved).contains(computer.host) || saved.sshPort != computer.sshPort { computer.identity = nil }
         if !(computer.jumpHost ?? "").isEmpty, computer.jump == nil {
             toast = .failure("Write the jump host as name@address, with :port if it is not 22.")
             return

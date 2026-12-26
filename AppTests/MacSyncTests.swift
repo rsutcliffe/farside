@@ -87,6 +87,50 @@ private final class PretendCloud: CloudStore {
         #expect(phone.computers[0].name == "Studio")
     }
 
+    /// One device saved it by its Meshnet number, the other by its name, and both lists are already in iCloud.
+    @Test func cardsForOneMacUnderTwoAddressesBecomeOne() throws {
+        let pad = device(), phone = device()
+        var far = Computer(name: "Studio M1", host: "100.64.0.1", username: "me")
+        far.otherHosts = ["studio.local"]
+        var near = Computer(name: "Studio", host: "Studio.local", username: "me")
+        near.identity = try JSONDecoder().decode(HostIdentity.self, from: Data(#"{"publicKey":"ssh-ed25519 AAAA"}"#.utf8))
+        cloud.set(MacSync.data(SharedMac(far)), forKey: MacSync.key(far.id))
+        cloud.set(MacSync.data(SharedMac(near)), forKey: MacSync.key(near.id))
+        pad.syncs = { false }
+        try pad.save(near)
+        pad.syncs = { true }
+
+        pad.sync()
+        phone.sync()
+        pad.sync()
+        #expect(pad.computers.count == 1)
+        #expect(phone.computers.map(\.id) == pad.computers.map(\.id))
+        let one = try #require(pad.computers.first)
+        #expect(one.name == "Studio M1" && one.host == "100.64.0.1")
+        #expect(one.otherHosts == ["studio.local"])
+        #expect(one.identity == near.identity && one.movedElsewhere == nil)
+    }
+
+    @Test func macsThatOnlyShareAReportedNumberStayApart() {
+        var here = Computer(name: "Here", host: "here.local", username: "me"), there = Computer(name: "There", host: "there.local", username: "me")
+        here.otherHosts = ["192.168.1.2"]
+        there.otherHosts = ["192.168.1.2"]
+        #expect(!SharedMac(here).isSameMac(SharedMac(there)))
+    }
+
+    @Test func theTypedRemoteAddressIsSharedAndTriedAfterTheLocalOne() throws {
+        let pad = device(), phone = device()
+        var mac = Computer(name: "Studio", host: "studio.local")
+        mac.remoteHost = "studio.example.com"
+        try pad.save(mac)
+        phone.sync()
+        let there = try #require(phone.computers.first)
+        #expect(there.remoteHost == "studio.example.com")
+        #expect(MacRoute.addresses(of: there) == ["studio.local", "studio.example.com"])
+        #expect(MacRoute.meshAddresses(of: there) == ["studio.example.com"])
+        #expect(MacRoute.shown(of: there) == ("studio.local", "studio.example.com"))
+    }
+
     @Test func nothingLeavesUntilItIsTurnedOn() throws {
         let pad = device()
         pad.syncs = { false }
